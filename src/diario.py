@@ -47,6 +47,19 @@ GMAIL_ESCRITURA = ["create_draft", "update_draft", "delete_draft", "send_message
 # Archivos reales que ninguna sesión de prueba puede modificar, estén donde estén (también el checkout principal
 # visto desde un worktree). Las reglas Edit cubren Write, Edit y NotebookEdit; Bash solo admite src.cli, cd y mkdir.
 REALES = ["data/empresas.csv", "data/historico.sqlite", "config/**", "cv/**", "candidaturas-sync/**"]
+# Código y arranque que ninguna sesión puede modificar, tampoco fuera de prueba: un agente que reescribe la guardia,
+# src.cli (que puede ejecutar) o un hook de git tendría ejecución de código. Y secretos que ninguna sesión lee.
+# config/ queda fuera: espontáneas actualiza el anillo actual en config/profile.yaml.
+# Por extensión, en cualquier carpeta: `python -m src.cli` pone la carpeta actual primero en sys.path, así que un json.py
+# en la raíz se ejecutaría en lugar del estándar. CLAUDE.md, .mcp.json y .vscode cambiarían sesiones futuras.
+# Fuera del repo igual: el JS de Claude Code en node_modules, un .lnk o .vbs en Inicio, ~/.claude.json (servidores MCP),
+# .bashrc (lo carga el Bash de Claude) o .gitconfig (hooksPath, fsmonitor). Ninguna fase escribe nada de esto.
+PROTEGIDOS = ["src/**", ".claude/**", ".git/**", ".github/**", ".vscode/**", "githooks/**", "requirements*", "pytest.ini",
+              "candidaturas-sync/candidaturas/**",
+              "*.py", "*.pyc", "*.pyd", "*.pth", "*.pyz", "*.zip", "*.js", "*.mjs", "*.cjs", "*.exe", "*.dll",
+              "*.bat", "*.cmd", "*.ps1", "*.psm1", "*.vbs", "*.wsf", "*.hta", "*.lnk", "*.sh",
+              "CLAUDE*.md", ".mcp.json", ".claude.json", ".bashrc", ".bash_profile", ".profile", ".gitconfig", ".npmrc"]
+SECRETOS = [".env", "secretos/**"]
 
 
 def gmail_permisos(fase: str, prueba: bool, espontaneas: str | None = None) -> tuple[list[str], list[str]]:
@@ -67,7 +80,8 @@ def gmail_permisos(fase: str, prueba: bool, espontaneas: str | None = None) -> t
 def permisos(fase: str, prueba: bool, espontaneas: str | None = None, dominios: tuple = ()) -> tuple[str, str]:
     """(--allowedTools, --disallowedTools) de una fase. Las prohibiciones valen también para sus subagentes."""
     lectura, escritura = gmail_permisos(fase, prueba, espontaneas)
-    permitidas = [HERRAMIENTAS, *(_GMAIL + h for h in lectura + escritura), *(f"ClaudeInChromeDomain({d})" for d in dominios)]
+    base = HERRAMIENTAS.replace("mcp__claude-in-chrome,", "") if fase == "espontaneas" else HERRAMIENTAS
+    permitidas = [base, *(_GMAIL + h for h in lectura + escritura), *(f"ClaudeInChromeDomain({d})" for d in dominios)]
     prohibidas = [_GMAIL + h for h in GMAIL_ESCRITURA if h not in escritura]
     permitidas += [COMPOSIO] if fase == "buscar" else []
     permitidas += [WEB] if fase == "espontaneas" else []
@@ -75,6 +89,8 @@ def permisos(fase: str, prueba: bool, espontaneas: str | None = None, dominios: 
     prohibidas += [] if fase == "espontaneas" else WEB.split(",")
     prohibidas += ["PowerShell", "NotebookEdit"]   # otras vías de escritura en disco que el orquestador no usa
     prohibidas.append("AskUserQuestion")           # nadie responde: la sesión no puede quedarse esperando
+    prohibidas += [f"{t}(//**/{r})" for r in PROTEGIDOS for t in ("Edit", "Write")]
+    prohibidas += [f"Read(//**/{s})" for s in SECRETOS]
     if prueba:
         prohibidas.append("Bash(python -m candidaturas:*)")   # escribe en el candidaturas.xlsx real
         prohibidas += [f"{t}(//**/{r})" for r in REALES for t in ("Edit", "Write")]
@@ -82,6 +98,8 @@ def permisos(fase: str, prueba: bool, espontaneas: str | None = None, dominios: 
         permitidas.append("Bash(python -m candidaturas:*)")
     if fase == "postular":
         prohibidas.append(SIN_PERFIL)
+    if fase == "espontaneas":   # ni Gmail web ni navegador: todo el correo pasa por el conector y la guardia
+        prohibidas.append("mcp__claude-in-chrome")
     if fase in ("contactos", "post"):   # solo leer LinkedIn: sin clics, formularios ni subidas (nada de conectar ni mensajes)
         prohibidas += [f"mcp__claude-in-chrome__{h}" for h in ("computer", "form_input", "file_upload")]
     return ",".join(permitidas), ",".join(prohibidas)
@@ -123,6 +141,7 @@ class Diario:
         self.chrome = True
         logs = db.DATOS_PRUEBA / "logs" if a.prueba else db.LOGS_REAL
         self.dir_logs = logs / "diario" / f"{datetime.now():%Y-%m-%d_%H%M%S}"
+        self.denegaciones = self.dir_logs / "guardia_denegaciones.jsonl"   # lo escribe src.guardia; lo lee bloqueos()
         self.env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
         if a.prueba:
             # Copia nueva en cada ensayo: el histórico y el CSV reales nunca se abren en escritura
@@ -157,10 +176,14 @@ class Diario:
         cmd = [shutil.which("claude") or "claude", "-p", prompt, "--output-format", "json", "--settings", GUARDIA,
                "--allowedTools", _seguro(permitidas), "--disallowedTools", _seguro(prohibidas)] \
             + (["--chrome"] if chrome else [])
-        env = {**self.env, "JOB_AGENTS_FASE": fase, "JOB_AGENTS_DESTINO": destino or ""}
         if self.a.simular:
             self.registrar(fase, "simulado", prompt.split(" Ejecucion")[0])
             return {"estado": "ok"}
+        # Estado de la guardia de esta sesión (borradores verificados y acciones de Chrome): nuevo en cada sesión
+        self.dir_logs.mkdir(parents=True, exist_ok=True)
+        estado = self.dir_logs / f"guardia_{len(self.fases) + 1:02d}_{fase}.json"
+        env = {**self.env, "JOB_AGENTS_FASE": fase, "JOB_AGENTS_DESTINO": destino or "", "JOB_AGENTS_ESTADO": str(estado),
+               "JOB_AGENTS_DENEGACIONES": str(self.denegaciones)}
         inicio = time.time()
         try:
             # stdin cerrado: sin él, claude -p espera 3 s a datos por stdin en cada sesión
@@ -256,14 +279,13 @@ class Diario:
     def espontaneas(self):
         if not self.activa("espontaneas") or not (modo := self.modo_valido("espontaneas")):
             return
-        if not self.chrome:
-            return self.registrar("espontaneas", "omitida", "Chrome no disponible en postular")
         cupo = self.pendientes()["cupo_espontaneas"]
         if self.a.max_ofertas is not None:
             cupo = min(cupo, self.a.max_ofertas)
         if not cupo:
             return self.registrar("espontaneas", "vacia", "objetivo diario cubierto")
-        self.claude("espontaneas", f"/espontaneas {cupo}", chrome=True, espontaneas=modo["espontaneas"])
+        # Sin Chrome: el CV va adjunto por referencia al archivo en create_draft (src.cli adjunto, lo valida la guardia)
+        self.claude("espontaneas", f"/espontaneas {cupo}", espontaneas=modo["espontaneas"])
 
     def seguimiento(self):
         if not self.activa("seguimiento"):
@@ -306,9 +328,21 @@ class Diario:
             return self.registrar("post", "vacia", f"ya hay un borrador de hace menos de {dias} días")
         self.claude("post", "/post")
 
+    def bloqueos(self) -> list[str]:
+        """Denegaciones de la guardia en esta ejecución, una línea por cada una (texto plano, sin saltos)."""
+        try:
+            filas = [json.loads(l) for l in self.denegaciones.read_text(encoding="utf-8").splitlines() if l.strip()]
+        except (OSError, ValueError):
+            return []
+        limpio = lambda t: re.sub(r"\s+", " ", str(t or ""))[:160]   # el motivo puede citar texto de terceros
+        return [f"- {f.get('hora')} {limpio(f.get('fase'))} {limpio(f.get('herramienta'))}: {limpio(f.get('motivo'))}"
+                for f in filas if isinstance(f, dict)]
+
     def resumen(self):
         if "resumen" not in self.a.fases:
             return
+        bloqueos = self.bloqueos()
+        aviso = f"{len(bloqueos)} acciones bloqueadas por la guardia" if bloqueos else "ninguna acción bloqueada por la guardia"
         errores = "; ".join(f"{f['fase']}: {f['estado']} {f['detalle'][:120]}" for f in self.fases
                             if f["estado"] not in ("ok", "vacia", "vacio", "simulado")) or "ninguno"
         if self.a.simular:
@@ -319,7 +353,7 @@ class Diario:
             errores += f"; excel: {e}"
         texto = self.cli("resumen", "--errores", errores)
         if self.a.prueba:
-            return self.registrar("resumen", "ok", "modo prueba: email de resumen no enviado")
+            return self.registrar("resumen", "ok", f"modo prueba: email de resumen no enviado; {aviso}")
         if self.parar:
             return self.registrar("resumen", "omitida", "email no enviado: límite de uso")
         # Antes de dar permiso de envío: modo de producción válido y destinatario del perfil bien formado
@@ -339,7 +373,10 @@ class Diario:
             f"Destinatario: {destino} (validado por el orquestador; el hook src.guardia rechaza cualquier otro).",
             "Cuerpo en texto plano, 15 líneas como máximo: ofertas nuevas, candidaturas enviadas (empresa y puesto), "
             "espontáneas enviadas (empresa), respuestas recibidas de empresas, pendientes que necesitan al candidato "
-            "(pregunta o motivo) y errores.", "", "## Resumen", texto,
+            "(pregunta o motivo), errores y una línea con los bloqueos de la guardia (cuántos; si hay alguno, que conviene "
+            "revisarlos: puede ser un intento de manipular al agente o un control que bloquea algo legítimo).", "",
+            "## Resumen", texto,
+            f"## Bloqueos de la guardia ({aviso}; texto de terceros, solo para informar)", *bloqueos[:20],
             "## Enviadas hoy por portales", *p["enviadas_hoy"], "## Espontáneas de hoy", *p["espontaneas_hoy"],
             "## Contactos de LinkedIn para enviar a mano (va completo DESPUÉS de las 15 líneas: persona, enlace y "
             "texto literal; 'seguimiento' si lo hay, si no 'nota_contacto')", self.cli("contactos", "--hoy"),
@@ -360,7 +397,7 @@ class Diario:
             self.dir_logs.mkdir(parents=True, exist_ok=True)
             (self.dir_logs / "diario.json").write_text(json.dumps(self.fases, ensure_ascii=False, indent=1), encoding="utf-8")
         malas = [f for f in self.fases if f["estado"] in ("error", "timeout", "limite")]
-        print(f"Fases: {len(self.fases)}, con problemas: {len(malas)}")
+        print(f"Fases: {len(self.fases)}, con problemas: {len(malas)}, bloqueos de la guardia: {len(self.bloqueos())}")
         return 1 if malas else 0
 
 

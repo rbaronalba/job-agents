@@ -10,6 +10,7 @@ Catálogo: data/ats.csv (empresa,ats,slug,fuente). Salida en el formato de `src.
 import argparse
 import csv
 import html
+import http.client
 import json
 import re
 import sys
@@ -42,11 +43,29 @@ MAX_BYTES = 5_000_000
 SLUG = re.compile(r"[A-Za-z0-9_-]{1,64}")   # va dentro de hosts y rutas: nada de puntos, barras ni @
 
 
-def _publico(host: str) -> None:
-    """Solo https hacia hosts públicos (SSRF). ponytail: no cubre DNS rebinding; para eso, fijar la IP resuelta."""
-    for *_, (ip, *_) in socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP):
+def _publico(host: str) -> str:
+    """Solo https hacia hosts públicos (SSRF): todas las IP del nombre deben ser públicas. Devuelve la primera, a la que
+    se conecta (_Conexion), para que un DNS que cambie de respuesta entre la comprobación y la conexión no cuele una
+    interna (DNS rebinding)."""
+    ips = [ip for *_, (ip, *_) in socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)]
+    if not ips:
+        raise ValueError(f"{host} no resuelve")
+    for ip in ips:
         if not ipaddress.ip_address(ip).is_global:
             raise ValueError(f"{host} resuelve a una IP no pública")
+    return ips[0]
+
+
+class _Conexion(http.client.HTTPSConnection):
+    """HTTPS a la IP ya validada; el nombre solo para SNI y la verificación del certificado."""
+    def connect(self):
+        self.sock = socket.create_connection((_publico(self.host), self.port), self.timeout, self.source_address)
+        self.sock = self._context.wrap_socket(self.sock, server_hostname=self.host)
+
+
+class _Https(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_Conexion, req, context=self._context)
 
 
 class _Redir(urllib.request.HTTPRedirectHandler):
@@ -63,7 +82,9 @@ def _leer(url: str, timeout: int, limite: int = MAX_BYTES) -> bytes:
     if u.scheme != "https" or not u.hostname:
         raise ValueError(f"solo https: {url}")
     _publico(u.hostname)
-    with urllib.request.build_opener(_Redir).open(urllib.request.Request(url, headers=UA), timeout=timeout) as r:
+    # Sin proxy (un proxy del entorno conectaría él, sin el filtro) y con la IP fijada en cada conexión, también en redirecciones
+    abridor = urllib.request.build_opener(urllib.request.ProxyHandler({}), _Https, _Redir)
+    with abridor.open(urllib.request.Request(url, headers=UA), timeout=timeout) as r:
         datos = r.read(limite + 1)
     if len(datos) > limite:
         raise ValueError(f"respuesta de más de {limite} bytes: {url}")
@@ -74,8 +95,9 @@ def _get(url: str, xml: bool = False):
     datos = _leer(url, 20)
     if not xml:
         return json.loads(datos)
-    if b"<!DOCTYPE" in datos.upper() or b"<!ENTITY" in datos.upper():   # billion laughs / XXE: sus feeds no llevan DTD
-        raise ValueError("XML con DTD rechazado")
+    # billion laughs / XXE: sus feeds no llevan DTD. Solo ASCII/UTF-8 (empieza por "<"): en UTF-16 la búsqueda no vería el DTD
+    if not datos.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"<") or b"<!DOCTYPE" in datos.upper() or b"<!ENTITY" in datos.upper():
+        raise ValueError("XML con DTD o en otra codificación rechazado")
     return ET.fromstring(datos)
 
 

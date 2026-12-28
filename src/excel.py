@@ -98,9 +98,11 @@ def exportar(con, semana: str | None = None) -> tuple[Path, list[str]]:
     for r, fila in enumerate(filas, start=2):
         for n, (cab, campo, _) in enumerate(COLUMNAS, start=1):
             c = ws.cell(row=r, column=n, value=_valor(fila, campo))
+            if c.data_type == "f":   # texto de una oferta que empieza por "=": texto, nunca fórmula (=WEBSERVICE...)
+                c.data_type = "s"
             c.alignment = Alignment(vertical="top", wrap_text=cab in ("Justificación", "Eliminatorios", "Carencias", "Notas", "Puesto", "Nota contacto", "Seguimiento"))
         url = _valor(fila, "urls")
-        if url:
+        if url and url.lower().startswith(("https://", "http://")):   # nada de file:, javascript: ni rutas locales
             c = ws.cell(row=r, column=CAB.index("Enlace") + 1, value="Abrir")
             c.hyperlink, c.style = url, "Hyperlink"
         ws.cell(row=r, column=CAB.index("Estado") + 1).fill = PatternFill("solid", fgColor=COLOR_ESTADO.get(fila["estado"], "FFFFFFFF"))

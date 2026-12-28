@@ -31,8 +31,8 @@ def test_espontaneas_recibe_el_cupo_completo_del_dia(dia):
     assert dia.llamadas[3]["argv"][1].startswith("/espontaneas 12 ")
 
 
-def test_solo_postular_y_espontaneas_usan_chrome(dia):
-    assert con_chrome(dia.llamadas) == [False, False, True, True, False]
+def test_solo_postular_usa_chrome(dia):
+    assert con_chrome(dia.llamadas) == [False, False, True, False, False]
 
 
 def test_todas_las_sesiones_usan_la_copia_del_historico(dia):
@@ -67,9 +67,11 @@ def test_max_ofertas_limita_postular_y_espontaneas(sandbox):
     assert lotes_lanzados(ll) == [["/postular", cv[0]], ["/espontaneas", "1"]]
 
 
-def test_sin_chrome_no_se_intenta_espontaneas(sandbox):
+def test_espontaneas_no_necesita_chrome(sandbox):
+    # El CV va por referencia en create_draft: sin Chrome en postular, espontáneas sigue, y su sesión va sin --chrome
     salida, ll = sandbox.diario_prueba("--fases", "postular,espontaneas", FALSO_MODO="sin_chrome")
-    assert fases_lanzadas(ll) == ["/postular"] and "Chrome no disponible" in salida
+    assert fases_lanzadas(ll) == ["/postular", "/espontaneas"]
+    assert "--chrome" not in ll[-1]["argv"]
 
 
 def test_limite_de_uso_en_buscar_no_lanza_nada_mas(sandbox):
@@ -87,6 +89,13 @@ def test_simular_no_lanza_claude(sandbox):
     assert ll == [] and "simulado" in salida
 
 
+def test_cada_sesion_tiene_su_estado_de_guardia(sandbox):
+    # Borradores verificados y acciones de Chrome no se arrastran de una sesión a otra
+    _, ll = sandbox.diario_prueba("--fases", "buscar,adaptar")
+    estados = [l["estado"] for l in ll]
+    assert all(estados) and len(set(estados)) == len(estados)
+
+
 def test_el_stdin_de_las_sesiones_queda_cerrado(sandbox):
     _, ll = sandbox.diario_prueba("--fases", "buscar", stdin_abierto=True)
     assert [l["stdin_cerrado"] for l in ll] == [True]
@@ -98,9 +107,10 @@ def test_modo_real_manda_el_resumen_en_un_archivo(sandbox):
     assert [l["prueba"] for l in ll] == [None, None]
 
 
-@pytest.mark.parametrize("variable, esperado", [(None, ["/diario"]), ("nuevo", [])])
-def test_diario_bat_elige_la_sesion_unica_o_src_diario(sandbox, variable, esperado):
-    assert prompts(sandbox.diario_bat(JOB_AGENTS_DIARIO=variable)) == esperado
+@pytest.mark.parametrize("variable", [None, "nuevo"])
+def test_diario_bat_usa_siempre_src_diario(sandbox, variable):
+    # La sesión única (/diario sin hook y con todo Gmail) ya no se lanza, haya o no JOB_AGENTS_DIARIO
+    assert "/diario" not in prompts(sandbox.diario_bat(JOB_AGENTS_DIARIO=variable))
 
 
 # --- errores del CLI de Claude ---------------------------------------------------------------------------------------
