@@ -13,6 +13,7 @@
   resumen     Resumen de la ejecución (consola y logs/)
   espontaneas-consulta  Solo lectura: CSV de espontáneas y coincidencias de una empresa en candidaturas.xlsx (JSON)
   perfiles    Perfiles de candidatura (perfiles_cv): cuándo aplica cada uno, asunto y CV fijo (JSON)
+  adjunto     Solo lectura: el CV fijo de cv/<perfil>/<es|en> como adjunto de create_draft (referencia con hash)
   espontaneas-informe  Solo lectura: envíos de espontáneas cruzados con respuestas del Excel, por categoría, destinatario, sector, tecnología y semana
   pendientes  Ofertas nuevas, CVs por enviar, envíos de hoy y cupos restantes (JSON)
   modo        Modos de envío efectivos (JOB_AGENTS_PRUEBA=1 fuerza revision/borrador) y rutas activas
@@ -21,6 +22,7 @@
   resultados  Sincroniza respuestas/rechazos desde candidaturas.xlsx, marca silencios y muestra el embudo
   contactos   Enviadas que necesitan contacto en LinkedIn o mensaje de seguimiento (JSON); --hoy: textos de hoy
   contacto    Guarda persona, nota de conexión o seguimiento de una oferta (nunca envía nada)
+  copia       Copia comprimida de config/, cv/, data/ y candidaturas.xlsx fuera del repo (~/job-agents-copias)
 
 Variables de entorno: JOB_AGENTS_DB (usar otra base, p. ej. una copia) y JOB_AGENTS_PRUEBA=1 (ensayo:
 no envía, exige JOB_AGENTS_DB y escribe Excel, CVs, logs y CSV en data/tmp/prueba/).
@@ -441,6 +443,19 @@ def cmd_perfiles(args):
     print(json.dumps({"ok": True, "perfiles": perfiles, "avisos": avisos}, ensure_ascii=False, sort_keys=True))
 
 
+def cmd_adjunto(args):
+    """Solo lectura. El CV fijo de una carpeta (cv/<perfil>/<es|en>) como adjunto de create_draft: referencia al archivo
+    (sha256:<hash>:<ruta>), que el conector rellena con el PDF sin que pase por el chat. La guardia solo admite esto."""
+    import hashlib
+    from . import guardia
+    pdfs = sorted((RAIZ / args.carpeta).glob("*.pdf"))
+    p = guardia.cv_fijo(pdfs[0]) if len(pdfs) == 1 else None
+    if not p:
+        sys.exit(f"No hay un único CV fijo en {args.carpeta} (cv/<perfil>/<es|en>/)")
+    ref = f"sha256:{hashlib.sha256(p.read_bytes()).hexdigest()}:{p.as_posix()}"
+    print(json.dumps({"filename": p.name, "mimeType": "application/pdf", "content": ref}, ensure_ascii=False))
+
+
 def cmd_espontaneas_informe(args):
     """Solo lectura. Envíos de espontáneas (CSV) cruzados con el resultado del Excel (la única fuente de respuestas)."""
     import csv
@@ -722,6 +737,52 @@ def cmd_huella(args):
     print(json.dumps(db.huella(Path(args.ruta) if args.ruta else None), ensure_ascii=False))
 
 
+# Copias de los datos que no están en git, fuera del repo. Sin opción de destino en la línea de comandos (una sesión
+# podría ejecutarla): solo JOB_AGENTS_COPIAS, que fija el usuario. Sin .env ni secretos/ (credenciales: se regeneran).
+COPIAS_MAX = 14
+
+
+def carpeta_copias() -> Path:
+    return Path(os.environ.get("JOB_AGENTS_COPIAS") or Path.home() / "job-agents-copias")
+
+
+def cmd_copia(args):
+    import sqlite3
+    import tempfile
+    import zipfile
+    if db.PRUEBA or any(os.environ.get(v) for v in ("JOB_AGENTS_DATOS", "JOB_AGENTS_DB", "JOB_AGENTS_PERFIL")):
+        raise SystemExit("copia: solo con los datos reales (no en modo prueba ni con JOB_AGENTS_DATOS/DB/PERFIL)")
+    destino = carpeta_copias()
+    destino.mkdir(parents=True, exist_ok=True)
+    archivo = destino / f"job-agents_{datetime.now():%Y-%m-%d_%H%M%S}.zip"
+    sync = carpeta_sync()
+    sueltos = [sync / "candidaturas.xlsx"] if sync else []
+    with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(archivo, "w", zipfile.ZIP_DEFLATED) as z:
+        for carpeta in ("config", "cv", "data"):
+            for f in sorted((RAIZ / carpeta).rglob("*")):
+                rel = f.relative_to(RAIZ)
+                if not f.is_file() or rel.parts[:2] == ("data", "tmp"):
+                    continue
+                if f.suffix == ".sqlite":   # copia coherente aunque otra sesión la tenga abierta
+                    copia = Path(tmp) / f.name
+                    origen, dest = sqlite3.connect(f), sqlite3.connect(copia)
+                    try:
+                        origen.backup(dest)
+                    finally:   # el with de sqlite3 no cierra: en Windows un archivo abierto no se puede borrar
+                        origen.close()
+                        dest.close()
+                    z.write(copia, rel.as_posix())
+                else:
+                    z.write(f, rel.as_posix())
+        for f in sueltos:
+            if f.exists():
+                z.write(f, f.relative_to(RAIZ).as_posix())
+    viejas = sorted(destino.glob("job-agents_*.zip"))[:-COPIAS_MAX]
+    for v in viejas:
+        v.unlink()
+    print(json.dumps({"copia": str(archivo), "bytes": archivo.stat().st_size, "borradas": len(viejas)}, ensure_ascii=False))
+
+
 def main(argv=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -783,6 +844,8 @@ def main(argv=None):
     s.set_defaults(fn=cmd_espontaneas_consulta)
     s = sub.add_parser("perfiles", help="Solo lectura: perfiles de candidatura (cuándo aplica cada uno, asunto y CV fijo)")
     s.set_defaults(fn=cmd_perfiles)
+    s = sub.add_parser("adjunto", help="Solo lectura: el CV fijo de una carpeta como adjunto de create_draft (referencia con hash)")
+    s.add_argument("carpeta", help="cv/<perfil>/<es|en>"); s.set_defaults(fn=cmd_adjunto)
     s = sub.add_parser("espontaneas-informe", help="Solo lectura: resultados de las espontáneas por categoría, destinatario, "
                        "sector, tecnología y semana (el Excel es la fuente de respuestas)")
     s.add_argument("--csv"); s.add_argument("--excel"); s.add_argument("--json", action="store_true")
@@ -804,6 +867,9 @@ def main(argv=None):
     s = sub.add_parser("huella", help="Huella de solo lectura del histórico (integridad, conteos, hash)")
     s.add_argument("--ruta", help="Otra base SQLite (por defecto la activa)")
     s.set_defaults(fn=cmd_huella)
+    s = sub.add_parser("copia", help=f"Copia comprimida de config/, cv/, data/ y candidaturas.xlsx en ~/job-agents-copias "
+                                     f"(o JOB_AGENTS_COPIAS); guarda las {COPIAS_MAX} últimas")
+    s.set_defaults(fn=cmd_copia)
 
     args = p.parse_args(argv)
     args.fn(args)

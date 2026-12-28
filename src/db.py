@@ -98,7 +98,7 @@ def conectar(ruta: Path | None = None) -> sqlite3.Connection:
     return con
 
 
-# Puestos a los que no se postula: Senior. Java/.NET/C# y los años pedidos ya NO excluyen (Rubén, 2026-11-17)
+# Puestos a los que no se postula: Senior. Java/.NET/C# y los años pedidos ya NO excluyen (decisión del candidato, 2026-11-17)
 TITULO_FUERA = re.compile(r"\bsenior\b|\bsr\b", re.I)
 
 

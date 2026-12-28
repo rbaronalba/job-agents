@@ -17,7 +17,7 @@ hilo.join(2)
 registro = Path(os.environ.get("FALSO_LLAMADAS") or Path(__file__).with_name("llamadas.jsonl"))
 with open(registro, "a", encoding="utf-8") as f:
     f.write(json.dumps({"argv": argv, "cwd": os.getcwd(), "prueba": os.environ.get("JOB_AGENTS_PRUEBA"),
-                        "db": os.environ.get("JOB_AGENTS_DB"),
+                        "db": os.environ.get("JOB_AGENTS_DB"), "estado": os.environ.get("JOB_AGENTS_ESTADO"),
                         "stdin_cerrado": not hilo.is_alive() and leido.get("d") == ""}) + "\n")
 
 modo = os.environ.get("FALSO_MODO", "ok")

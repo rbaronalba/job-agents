@@ -4,6 +4,10 @@
 # - Si el PC estaba apagado a esa hora, se ejecuta en cuanto se encienda (StartWhenAvailable).
 # - Despierta el PC si está en suspensión (WakeToRun).
 # - Se ejecuta en tu sesión de usuario: Chrome necesita tu sesión iniciada.
+# - Con -PerfilChrome "Profile 2" Chrome se abre con ese perfil (recomendado: uno dedicado a la búsqueda de empleo, solo
+#   con Gmail, LinkedIn y los portales, sin banca ni otras cuentas; ver THREAT_MODEL.md). El nombre de la carpeta del
+#   perfil sale en chrome://version ("Ruta del perfil").
+param([string]$PerfilChrome = "")
 
 $bat = Join-Path $PSScriptRoot "diario.bat"
 $accion = New-ScheduledTaskAction -Execute $bat -WorkingDirectory $PSScriptRoot
@@ -20,7 +24,12 @@ $chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
 if ($chrome) {
     $acceso = Join-Path ([Environment]::GetFolderPath("Startup")) "Chrome.lnk"
     $ws = New-Object -ComObject WScript.Shell
-    $lnk = $ws.CreateShortcut($acceso); $lnk.TargetPath = $chrome; $lnk.Save()
-    Write-Host "Chrome se abrirá al iniciar sesión."
+    $lnk = $ws.CreateShortcut($acceso); $lnk.TargetPath = $chrome
+    if ($PerfilChrome) {
+        if ($PerfilChrome -notmatch '^[A-Za-z0-9 _-]+$') { throw "Nombre de perfil no válido: $PerfilChrome" }
+        $lnk.Arguments = "--profile-directory=`"$PerfilChrome`""
+    }
+    $lnk.Save()
+    Write-Host "Chrome se abrirá al iniciar sesión$(if ($PerfilChrome) { " con el perfil $PerfilChrome" })."
 }
 Get-ScheduledTask -TaskName "job-agents diario" | Get-ScheduledTaskInfo | Select-Object NextRunTime
