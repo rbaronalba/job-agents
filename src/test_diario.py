@@ -203,3 +203,15 @@ def test_seguro_rechaza_argumentos_peligrosos_para_cmd(malo):
 @pytest.mark.parametrize("bueno", ["/buscar", "Lee C:/x/y.md", "texto normal con acentos: áéí"])
 def test_seguro_deja_pasar_texto_normal(bueno):
     assert _seguro(bueno) == bueno
+
+
+def test_el_tope_de_tiempo_mata_tambien_a_los_hijos(tmp_path):
+    # Un padre que deja un nieto vivo con la salida abierta (como cmd.exe con claude): el tope debe cortar igual
+    import subprocess, sys, time
+    from .diario import ejecutar
+    nieto = "import time; time.sleep(60)"
+    padre = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {nieto!r}]); time.sleep(60)"
+    inicio = time.time()
+    with pytest.raises(subprocess.TimeoutExpired):
+        ejecutar([sys.executable, "-c", padre], timeout=2, cwd=tmp_path)
+    assert time.time() - inicio < 30

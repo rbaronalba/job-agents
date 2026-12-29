@@ -79,7 +79,9 @@ def test_composio_bash_ofuscado_o_encadenado_denegado(env, cmd):
 
 
 @pytest.mark.parametrize("cmd", ["jq -c '[.data[] | {t: .job_title, e: .employer_name}] | unique_by(.t)' /tmp/r.json",
-                                 "cat /tmp/r.json | jq '.data | length'", "jq '.data[] | select(.x > 3)' r.json | head -50"])
+                                 "cat /tmp/r.json | jq '.data | length'", "jq '.data[] | select(.x > 3)' r.json | head -50",
+                                 "jq -c '.[] | select(.u | IN(\"https://es.talent.com/view?id=1\"))' r.json",
+                                 "grep -i 'python\\|node.js' r.json | wc -l"])
 def test_composio_bash_filtros_de_texto_permitidos(env, cmd):
     assert m(C + "COMPOSIO_REMOTE_BASH_TOOL", {"command": cmd}, env("buscar")) is None
 

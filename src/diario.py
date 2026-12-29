@@ -133,6 +133,22 @@ def _seguro(texto: str) -> str:
     return texto
 
 
+def ejecutar(cmd: list[str], timeout: float, **k) -> subprocess.CompletedProcess:
+    """subprocess.run con un tope que de verdad para la sesión. En Windows `claude` es un .CMD: run() solo mataría
+    cmd.exe y luego esperaría sin límite a su hijo (que sigue con la salida abierta). Aquí se mata el árbol entero."""
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         encoding="utf-8", **k)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+        p.kill()
+        p.communicate(timeout=30)
+        raise
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
+
 class Diario:
     def __init__(self, a):
         self.a = a
@@ -187,8 +203,7 @@ class Diario:
         inicio = time.time()
         try:
             # stdin cerrado: sin él, claude -p espera 3 s a datos por stdin en cada sesión
-            r = subprocess.run(cmd, cwd=cwd or db.RAIZ, env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                               text=True, encoding="utf-8", timeout=self.a.timeout)
+            r = ejecutar(cmd, cwd=cwd or db.RAIZ, env=env, timeout=self.a.timeout)
             salida = r.stdout
         except subprocess.TimeoutExpired:
             self.registrar(fase, "timeout", f"más de {self.a.timeout}s")
