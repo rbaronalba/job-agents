@@ -1,11 +1,7 @@
 version: 2
 updates:
-  - package-ecosystem: pip
-    directory: /
-    schedule: {interval: monthly}
-    open-pull-requests-limit: 3
-    groups:
-      python: {patterns: ["*"]}
+  # Sin pip: Dependabot no reconoce requirements.lock (lo que instala la CI) y sus PR chocaban con él. Las
+  # vulnerabilidades las vigila pip-audit cada semana (ci.yml); las actualizaciones de Python se hacen a mano.
   - package-ecosystem: github-actions
     directory: /
     schedule: {interval: monthly}

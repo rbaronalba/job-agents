@@ -31,4 +31,4 @@ Resumen; el detalle y sus límites están en [THREAT_MODEL.md](THREAT_MODEL.md).
 - Destinatarios de correo validados contra el dominio de la web de la empresa; el resumen solo va al propio candidato.
 - Modo prueba: copia del histórico, sin escrituras en Gmail ni en archivos reales.
 - `.gitignore` de lista blanca, hook `pre-commit` y gitleaks en CI para que no se suban datos personales ni secretos.
-- Dependencias fijadas (`requirements.lock`), `pip-audit`, Dependabot, CodeQL y OpenSSF Scorecard en CI.
+- Dependencias fijadas (`requirements.lock`), `pip-audit` semanal, Dependabot (GitHub Actions), CodeQL y OpenSSF Scorecard en CI.

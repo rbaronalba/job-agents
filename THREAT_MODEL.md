@@ -39,7 +39,7 @@ in Chrome, Composio o Gmail en sí.
 | 9 | Datos personales o secretos en el repo público | `.gitignore` de lista blanca, hook `pre-commit`, gitleaks en CI | `.gitignore`, `githooks/`, CI | CI |
 | 10 | Una sesión de prueba modifica datos reales | Modo prueba: copia de la BD, `Edit`/`Write` denegados sobre archivos reales, sin escritura en Gmail | `diario.permisos()` | `test_seguridad` (sesiones reales) |
 | 11 | Duplicar candidaturas o inventar silencios por un Excel ausente | Excel ausente = error o `None`, nunca "cero candidaturas" | `cli.ya_postuladas()`, `cli.sincronizar()` | `test_fase2` |
-| 12 | Dependencias vulnerables | `requirements.lock`, `pip-audit`, Dependabot, CodeQL | CI | CI |
+| 12 | Dependencias vulnerables | `requirements.lock` actualizado a mano, `pip-audit` en cada cambio y cada lunes, Dependabot para las GitHub Actions, CodeQL | CI | CI |
 | 13 | Un agente reescribe la guardia o el código que ejecuta (`src.cli`, `diario.bat`, hooks de git) o lee secretos | `Edit`/`Write` denegados en todas las sesiones sobre `src/`, `.claude/`, `.git/`, `.github/`, `.vscode/`, `githooks/` y requirements, y en cualquier carpeta sobre lo que se ejecuta o cambia sesiones futuras (`*.py` —`python -m` carga primero la carpeta actual—, `*.js`, `*.bat`, `*.ps1`, `*.lnk`..., `CLAUDE*.md`, `.mcp.json`, `.claude.json`, `.bashrc`, `.gitconfig`); `Read` denegado sobre `.env` y `secretos/`; `diario.bat` solo lanza `src.diario` (con hook) | `diario.permisos()`, `diario.bat` | `test_permisos`, `test_diario` |
 | 14 | Texto de una oferta que se ejecuta como fórmula en el Excel | Las celdas que empiezan por `=` se guardan como texto; enlaces solo `http(s)` | `excel.exportar()` | `test_excel` |
 

@@ -2,6 +2,8 @@ name: CI
 on:
   push: {branches: [main]}
   pull_request:
+  # Cada lunes, aunque no haya cambios: pip-audit avisa de vulnerabilidades nuevas en las versiones fijadas
+  schedule: [{cron: "0 7 * * 1"}]
 permissions:
   contents: read
 jobs:
