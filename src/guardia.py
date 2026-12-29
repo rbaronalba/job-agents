@@ -42,8 +42,6 @@ CHROME = "mcp__claude-in-chrome__"
 DOMINIOS = ("linkedin.com", "infojobs.net", "tecnoempleo.com", "www.google.com", "greenhouse.io", "lever.co", "ashbyhq.com",
             "personio.com", "personio.de", "recruitee.com", "workable.com", "myworkdayjobs.com", "smartrecruiters.com",
             "teamtailor.com", "breezy.hr", "bamboohr.com", "jobvite.com", "icims.com", "join.com", "softgarden.io")
-RED = re.compile(r"curl|wget|\bnc\b|ncat|\bssh\b|\bscp\b|ftp|https?://|python|node|perl|ruby|base64|/dev/tcp|\bsh\b|bash",
-                 re.I)
 # JS que puede sacar datos o navegar. Es una lista negra: frena lo habitual y lo ofuscado más obvio, no todo (ver
 # THREAT_MODEL.md, límites). Lo legítimo de los procedimientos sigue pasando: leer el DOM, execCommand('insertText'),
 # crear un <input type=file>, poner aria-label y parchear click.
@@ -269,7 +267,9 @@ def _composio(op: str, entrada: dict) -> str | None:
 
 def _bash_seguro(cmd: str) -> bool:
     """Cada orden de la tubería empieza por un filtro de BASH_OK; fuera de comillas solo se admite |."""
-    if not cmd.strip() or re.search(r"[\r\n`]|\$\(|[<>]\(", cmd) or RED.search(cmd):
+    # Sin lista negra de palabras: los filtros de BASH_OK no abren red, y "https://" o "Node.js" dentro de un filtro jq
+    # son datos de las ofertas (la lista negra antigua los bloqueaba).
+    if not cmd.strip() or re.search(r"[\r\n`]|\$\(|[<>]\(", cmd):
         return False
     try:
         lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)

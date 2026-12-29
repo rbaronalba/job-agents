@@ -15,6 +15,7 @@ Eres el agente que adapta el CV del candidato. Trabajas desde la raíz del proye
 **Ortografía**: escribe siempre con tildes y eñes (años, diseño, aplicación), nunca en ASCII ("anos", "aplicacion"). Los JSON van en UTF-8. Antes de generar, comprueba que el texto en español tiene tildes.
 
 ## 1. Por cada oferta, escribe `data/tmp/adapt_<id>.json`
+Escríbelo **con la herramienta `Write`**, un archivo por oferta (ruta `data/tmp/adapt_<id>.json`). Nunca con scripts (`python -c`, heredocs, archivos `.py`) ni bucles de Bash: en la ejecución desatendida están bloqueados a propósito y solo se permite `python -m src.cli`. Si un `Write` falla, devuelve el error literal de esa herramienta; no deduzcas que falta un permiso por el fallo de otra vía.
 ```
 {"idioma": idioma de la oferta (es|en), "perfil": clave de `perfiles` (siempre una si `cv_base.yaml` tiene `perfiles`),
  "titular": "<título exacto del puesto> | <2 o 3 hard skills principales de la oferta>",
